@@ -41,7 +41,7 @@ static int read_input(double *ix, double *iy)
 {
   u32 held, down;
   int start = 0;
-  wpad_t *w;
+  WPADData *w;
 
   WPAD_ScanPads();
   held = WPAD_ButtonsHeld(0);
