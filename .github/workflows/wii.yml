@@ -1,0 +1,44 @@
+name: Build Wii DOL
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'wii/**'
+      - '.github/workflows/wii.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build turtle-tactics.dol
+        run: |
+          set -o pipefail
+          export DEVKITPRO=/opt/devkitpro
+          export DEVKITPPC=$DEVKITPRO/devkitPPC
+          export PATH=$DEVKITPPC/bin:$DEVKITPRO/tools/bin:$PATH
+          cd wii
+          make 2>&1 | tee ../wii-build.log
+          ls -l turtle-tactics.dol turtle-tactics.elf
+
+      - name: Pack SD card files
+        run: |
+          mkdir -p sd/apps/turtle-tactics
+          cp wii/turtle-tactics.dol sd/apps/turtle-tactics/boot.dol
+          cp wii/meta.xml sd/apps/turtle-tactics/meta.xml
+          cd sd && zip -r ../turtle-tactics-wii.zip apps
+
+      - name: Upload DOL
+        uses: actions/upload-artifact@v4
+        with:
+          name: turtle-tactics-wii
+          path: |
+            wii/turtle-tactics.dol
+            wii/meta.xml
+            turtle-tactics-wii.zip
+            wii-build.log
+          if-no-files-found: error

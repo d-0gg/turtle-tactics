@@ -1,2 +1,7 @@
 .cloud-attachments/
 .DS_Store
+dist/
+wii/build/
+wii/*.dol
+wii/*.elf
+wii/*.map
