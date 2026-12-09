@@ -14,8 +14,11 @@ TARGET   := turtle-tactics
 BUILD    := build
 SOURCES  := source
 
-CFLAGS   := -g -O2 -Wall -Wextra $(MACHDEP) $(INCLUDE) -I$(CURDIR)/$(SOURCES)
+LIBDIRS  := $(DEVKITPRO)/libogc
+
+CFLAGS   := -g -O2 -Wall -Wextra $(MACHDEP) -I$(LIBDIRS)/include -I$(CURDIR)/$(SOURCES)
 LDFLAGS  := -g $(MACHDEP) -Wl,-Map,$(TARGET).map
+LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib/wii)
 LIBS     := -lwiiuse -lbte -lasnd -logc -lm
 
 CFILES := $(wildcard $(SOURCES)/*.c)
@@ -30,7 +33,7 @@ $(BUILD)/%.o: $(SOURCES)/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OFILES)
-	$(CC) $(LDFLAGS) $(OFILES) $(LIBS) -o $@
+	$(CC) $(LDFLAGS) $(OFILES) $(LIBPATHS) $(LIBS) -o $@
 
 $(TARGET).dol: $(TARGET).elf
 	elf2dol $< $@
