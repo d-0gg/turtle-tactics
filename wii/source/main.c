@@ -51,7 +51,11 @@ static int read_input(double *ix, double *iy)
   if (held & WPAD_BUTTON_RIGHT) *ix += 1;
   if (held & WPAD_BUTTON_UP) *iy -= 1;
   if (held & WPAD_BUTTON_DOWN) *iy += 1;
-  if (down & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_BUTTON_PLUS)) start = 1;
+  /* The nunchuk and classic buttons also show up in the pad button mask. */
+  if (down & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_BUTTON_PLUS |
+              WPAD_NUNCHUK_BUTTON_C | WPAD_CLASSIC_BUTTON_A | WPAD_CLASSIC_BUTTON_PLUS)) {
+    start = 1;
+  }
 
   w = WPAD_Data(0);
   if (w->exp.type == WPAD_EXP_NUNCHUK) {
@@ -60,14 +64,12 @@ static int read_input(double *ix, double *iy)
 
     if (abs_i(nx) > 38) *ix += nx / 90.0;
     if (abs_i(ny) > 38) *iy -= ny / 90.0;
-    if (w->exp.nunchuk.pressed & WPAD_NUNCHUK_BUTTON_C) start = 1;
   } else if (w->exp.type == WPAD_EXP_CLASSIC) {
     int cx = (int)w->exp.classic.ljs.pos.x - 32;
     int cy = (int)w->exp.classic.ljs.pos.y - 32;
 
     if (abs_i(cx) > 8) *ix += cx / 22.0;
     if (abs_i(cy) > 8) *iy -= cy / 22.0;
-    if (w->exp.classic.pressed & (WPAD_CLASSIC_BUTTON_A | WPAD_CLASSIC_BUTTON_PLUS)) start = 1;
   }
 
   if (down & WPAD_BUTTON_HOME) exit(0);
