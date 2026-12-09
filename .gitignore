@@ -5,3 +5,4 @@ wii/build/
 wii/*.dol
 wii/*.elf
 wii/*.map
+wii/dist/
