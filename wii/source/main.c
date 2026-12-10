@@ -59,7 +59,7 @@ static void gx_setup(void)
   GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
   copy_h = GX_SetDispCopyYScale(GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight));
   GX_SetDispCopyDst(rmode->fbWidth, copy_h);
-  GX_SetCopyFilter(rmode->aa, (u8 *)rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+  GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
   GX_SetFieldMode(rmode->field_rendering,
                   (rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
   GX_SetCopyClear(black, 0x00ffffff);
