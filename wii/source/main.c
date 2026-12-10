@@ -2,33 +2,36 @@
    The game itself lives in game.c and gfx.c and knows nothing about the Wii.
    The canvas is shown through GX: the VI reads the external framebuffer as
    YUY2, so raw RGB565 writes do not work. We upload the canvas as an RGB565
-   texture and draw one quad from it. */
+   texture and draw one quad from it. Two framebuffers stop tearing. */
 #include <gccore.h>
 #include <ogc/gu.h>
 #include <wiiuse/wpad.h>
 
 #include "tt.h"
 
-#define TEXW 480
-#define TEXH 272
+/* GX wants a texture height that is a multiple of 4, so the 270 row canvas
+   is padded with two spare rows. */
+#define TEXH (VH + 2)
 
-static void *xfb = NULL;
+static void *xfb[2] = { NULL, NULL };
+static int fb_cur = 0;
 static GXRModeObj *rmode = NULL;
-static int fbw = 640;
-static int fbh = 480;
+
+/* Canvas quad in EFB pixels. Fixed, so we work it out once. */
+static f32 quad_x1, quad_y0, quad_y1;
 
 static u8 gp_fifo[256 * 1024] __attribute__((aligned(32)));
-static u16 tex_data[TEXW * TEXH] __attribute__((aligned(32)));
+static u16 tex_data[VW * TEXH] __attribute__((aligned(32)));
 static GXTexObj tex_obj;
 
-/* Copy the 480x270 canvas into the 4x4 tile layout GX uses for RGB565. */
+/* Copy the canvas into the 4x4 tile layout GX uses for RGB565. */
 static void pack_texture(void)
 {
   u16 *dst = tex_data;
   int ty, tx, py, px;
 
   for (ty = 0; ty < TEXH; ty += 4) {
-    for (tx = 0; tx < TEXW; tx += 4) {
+    for (tx = 0; tx < VW; tx += 4) {
       for (py = 0; py < 4; py++) {
         int y = ty + py;
         const u16 *src;
@@ -46,13 +49,17 @@ static void gx_setup(void)
   Mtx44 proj;
   Mtx model;
   GXColor black = { 0, 0, 0, 255 };
+  u16 copy_h;
+  int dh, oy;
 
   GX_Init(gp_fifo, sizeof(gp_fifo));
 
   GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0.0f, 1.0f);
   GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
   GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
-  GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
+  copy_h = GX_SetDispCopyYScale(GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight));
+  GX_SetDispCopyDst(rmode->fbWidth, copy_h);
+  GX_SetCopyFilter(rmode->aa, (u8 *)rmode->sample_pattern, GX_TRUE, rmode->vfilter);
   GX_SetFieldMode(rmode->field_rendering,
                   (rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
   GX_SetCopyClear(black, 0x00ffffff);
@@ -60,7 +67,7 @@ static void gx_setup(void)
   /* One texture, no lighting, no blend, no z test. */
   GX_SetCullMode(GX_CULL_NONE);
   GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
-  GX_SetBlendMode(GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+  GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
   GX_SetColorUpdate(GX_TRUE);
   GX_SetAlphaUpdate(GX_FALSE);
   GX_SetNumChans(0);
@@ -90,36 +97,35 @@ static void gx_setup(void)
   GX_LoadPosMtxImm(model, GX_PNMTX0);
   GX_SetCurrentMtx(GX_PNMTX0);
 
-  GX_InitTexObj(&tex_obj, tex_data, TEXW, TEXH, GX_TF_RGB565,
+  GX_InitTexObj(&tex_obj, tex_data, VW, TEXH, GX_TF_RGB565,
                 GX_CLAMP, GX_CLAMP, GX_FALSE);
-}
 
-/* Draw the canvas as one quad, keeping 16:9. */
-static void draw_canvas(void)
-{
-  int dh = fbw * 9 / 16;
-  int oy = (fbh - dh) / 2;
-  f32 x1, y0, y1;
-
+  /* Keep 16:9: a full width band, centred, in EFB pixels. */
+  dh = rmode->fbWidth * 9 / 16;
+  oy = (rmode->efbHeight - dh) / 2;
   if (oy < 0) {
     oy = 0;
-    dh = fbh;
+    dh = rmode->efbHeight;
   }
-  x1 = (f32)fbw;
-  y0 = (f32)oy;
-  y1 = (f32)(oy + dh);
+  quad_x1 = (f32)rmode->fbWidth;
+  quad_y0 = (f32)oy;
+  quad_y1 = (f32)(oy + dh);
+}
 
+/* Draw the canvas as one quad. */
+static void draw_canvas(void)
+{
   GX_InvalidateTexAll();
   GX_LoadTexObj(&tex_obj, GX_TEXMAP0);
 
   GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-  GX_Position3f32(0.0f, y0, 0.0f);
+  GX_Position3f32(0.0f, quad_y0, 0.0f);
   GX_TexCoord2f32(0.0f, 0.0f);
-  GX_Position3f32(x1, y0, 0.0f);
+  GX_Position3f32(quad_x1, quad_y0, 0.0f);
   GX_TexCoord2f32(1.0f, 0.0f);
-  GX_Position3f32(x1, y1, 0.0f);
+  GX_Position3f32(quad_x1, quad_y1, 0.0f);
   GX_TexCoord2f32(1.0f, 1.0f);
-  GX_Position3f32(0.0f, y1, 0.0f);
+  GX_Position3f32(0.0f, quad_y1, 0.0f);
   GX_TexCoord2f32(0.0f, 1.0f);
   GX_End();
 }
@@ -200,12 +206,11 @@ int main(void)
   audio_init();
 
   rmode = VIDEO_GetPreferredMode(NULL);
-  xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
-  fbw = rmode->fbWidth;
-  fbh = rmode->xfbHeight;
+  xfb[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+  xfb[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
 
   VIDEO_Configure(rmode);
-  VIDEO_SetNextFramebuffer(xfb);
+  VIDEO_SetNextFramebuffer(xfb[0]);
   VIDEO_SetBlack(FALSE);
   VIDEO_Flush();
   VIDEO_WaitVSync();
@@ -225,13 +230,15 @@ int main(void)
     DCFlushRange(tex_data, sizeof(tex_data));
     draw_canvas();
 
-    GX_DrawDone();
-    GX_CopyDisp(xfb, GX_TRUE);
+    /* Copy into the buffer that is not on screen, then show it at the next
+       vertical sync. One GX_DrawDone waits for both the draw and the copy. */
+    GX_CopyDisp(xfb[fb_cur], GX_TRUE);
     GX_DrawDone();
 
-    VIDEO_SetNextFramebuffer(xfb);
+    VIDEO_SetNextFramebuffer(xfb[fb_cur]);
     VIDEO_Flush();
     VIDEO_WaitVSync();
+    fb_cur ^= 1;
   }
 
   return 0;
