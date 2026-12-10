@@ -1,34 +1,127 @@
 /* Turtle Tactics - Wii platform layer: video out, controllers, main loop.
-   The game itself lives in game.c and gfx.c and knows nothing about the Wii. */
+   The game itself lives in game.c and gfx.c and knows nothing about the Wii.
+   The canvas is shown through GX: the VI reads the external framebuffer as
+   YUY2, so raw RGB565 writes do not work. We upload the canvas as an RGB565
+   texture and draw one quad from it. */
 #include <gccore.h>
+#include <ogc/gu.h>
 #include <wiiuse/wpad.h>
 
 #include "tt.h"
+
+#define TEXW 480
+#define TEXH 272
 
 static void *xfb = NULL;
 static GXRModeObj *rmode = NULL;
 static int fbw = 640;
 static int fbh = 480;
-static u16 xmap[720];
 
-/* Copy the 480x270 canvas into the video buffer, keeping 16:9. */
-static void present(void)
+static u8 gp_fifo[256 * 1024] __attribute__((aligned(32)));
+static u16 tex_data[TEXW * TEXH] __attribute__((aligned(32)));
+static GXTexObj tex_obj;
+
+/* Copy the 480x270 canvas into the 4x4 tile layout GX uses for RGB565. */
+static void pack_texture(void)
 {
-  u16 *fb = (u16 *)xfb;
+  u16 *dst = tex_data;
+  int ty, tx, py, px;
+
+  for (ty = 0; ty < TEXH; ty += 4) {
+    for (tx = 0; tx < TEXW; tx += 4) {
+      for (py = 0; py < 4; py++) {
+        int y = ty + py;
+        const u16 *src;
+
+        if (y >= VH) y = VH - 1;
+        src = FB + y * VW + tx;
+        for (px = 0; px < 4; px++) *dst++ = src[px];
+      }
+    }
+  }
+}
+
+static void gx_setup(void)
+{
+  Mtx44 proj;
+  Mtx model;
+  GXColor black = { 0, 0, 0, 255 };
+
+  GX_Init(gp_fifo, sizeof(gp_fifo));
+
+  GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0.0f, 1.0f);
+  GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
+  GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
+  GX_SetDispCopyDst(rmode->fbWidth, rmode->xfbHeight);
+  GX_SetFieldMode(rmode->field_rendering,
+                  (rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
+  GX_SetCopyClear(black, 0x00ffffff);
+
+  /* One texture, no lighting, no blend, no z test. */
+  GX_SetCullMode(GX_CULL_NONE);
+  GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+  GX_SetBlendMode(GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+  GX_SetColorUpdate(GX_TRUE);
+  GX_SetAlphaUpdate(GX_FALSE);
+  GX_SetNumChans(0);
+  GX_SetNumTexGens(1);
+  GX_SetNumTevStages(1);
+  GX_SetNumIndStages(0);
+  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXCOORDNULL, GX_COLORNULL);
+  GX_SetTevOp(GX_TEVSTAGE0, GX_REPLACE);
+  GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+
+  GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+  GX_SetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+  GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+  GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+
+  /* Pixel coordinates to clip space: x to the right, y down. */
+  memset(&proj, 0, sizeof(proj));
+  proj[0][0] = 2.0f / (f32)rmode->fbWidth;
+  proj[0][3] = -1.0f;
+  proj[1][1] = -2.0f / (f32)rmode->efbHeight;
+  proj[1][3] = 1.0f;
+  proj[2][2] = 1.0f;
+  proj[3][3] = 1.0f;
+  GX_LoadProjectionMtx(proj, GX_ORTHOGRAPHIC);
+
+  guMtxIdentity(model);
+  GX_LoadPosMtxImm(model, GX_PNMTX0);
+  GX_SetCurrentMtx(GX_PNMTX0);
+
+  GX_InitTexObj(&tex_obj, tex_data, TEXW, TEXH, GX_TF_RGB565,
+                GX_CLAMP, GX_CLAMP, GX_FALSE);
+}
+
+/* Draw the canvas as one quad, keeping 16:9. */
+static void draw_canvas(void)
+{
   int dh = fbw * 9 / 16;
   int oy = (fbh - dh) / 2;
-  int x, y;
+  f32 x1, y0, y1;
 
   if (oy < 0) {
     oy = 0;
     dh = fbh;
   }
-  for (y = 0; y < dh; y++) {
-    const u16 *src = FB + (y * VH / dh) * VW;
-    u16 *dst = fb + (oy + y) * fbw;
+  x1 = (f32)fbw;
+  y0 = (f32)oy;
+  y1 = (f32)(oy + dh);
 
-    for (x = 0; x < fbw; x++) dst[x] = src[xmap[x]];
-  }
+  GX_InvalidateTexAll();
+  GX_LoadTexObj(&tex_obj, GX_TEXMAP0);
+
+  GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+  GX_Position3f32(0.0f, y0, 0.0f);
+  GX_TexCoord2f32(0.0f, 0.0f);
+  GX_Position3f32(x1, y0, 0.0f);
+  GX_TexCoord2f32(1.0f, 0.0f);
+  GX_Position3f32(x1, y1, 0.0f);
+  GX_TexCoord2f32(1.0f, 1.0f);
+  GX_Position3f32(0.0f, y1, 0.0f);
+  GX_TexCoord2f32(0.0f, 1.0f);
+  GX_End();
 }
 
 static int abs_i(int v)
@@ -99,7 +192,6 @@ static int read_input(double *ix, double *iy)
 
 int main(void)
 {
-  int i;
   double ix, iy;
 
   VIDEO_Init();
@@ -113,19 +205,13 @@ int main(void)
   fbh = rmode->xfbHeight;
 
   VIDEO_Configure(rmode);
-  VIDEO_ClearFrameBuffer(rmode, xfb, COLOR_BLACK);
   VIDEO_SetNextFramebuffer(xfb);
   VIDEO_SetBlack(FALSE);
   VIDEO_Flush();
   VIDEO_WaitVSync();
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
-  for (i = 0; i < (int)(sizeof(xmap) / sizeof(xmap[0])); i++) {
-    int v = i * VW / fbw;
-
-    xmap[i] = (u16)(v < VW ? v : VW - 1);
-  }
-
+  gx_setup();
   game_init();
 
   while (1) {
@@ -134,9 +220,16 @@ int main(void)
     if (read_input(&ix, &iy)) game_enter();
     game_update(1.0 / 60.0, ix, iy);
     game_render();
-    present();
 
-    DCFlushRange(xfb, fbw * fbh * 2);
+    pack_texture();
+    DCFlushRange(tex_data, sizeof(tex_data));
+    draw_canvas();
+
+    GX_DrawDone();
+    GX_CopyDisp(xfb, GX_TRUE);
+    GX_DrawDone();
+
+    VIDEO_SetNextFramebuffer(xfb);
     VIDEO_Flush();
     VIDEO_WaitVSync();
   }
